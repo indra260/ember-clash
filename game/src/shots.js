@@ -1,80 +1,85 @@
-// Ember Clash — deterministic screenshot scenes. Each ?shot= mode poses
-// the match in one frozen frame, with fixed positions and no randomness,
-// so the cover and the other shots are stable renders of the real game.
-// The shots are staged from the live match objects, never composited.
+// Ember Clash — shots.js
+// One job: stage the game's own states for screenshots. Each shot sets up the
+// real game — same fighters, same physics, same renderer — at a chosen moment,
+// so every screenshot is a true render of the game running in the browser.
+//
+//   ?shot=start  the title menu over the CPU demo fight
+//   ?shot=play   mid-fight: both fighters trading blows, sparks in the air
+//   ?shot=end    the round just ended in a K.O., loser down with X eyes
+//
+// A ?seed= number keeps the demo deterministic for a given shot.
 
-export function applyShot(match, mode) {
-  const [a, b] = match.fighters;
-  match.frozen = true;
-  match.paused = false;
-  match.banner = null;
-  match.projectiles = [];
-  match.particles.clear();
+import { FLOOR_Y } from './config.js';
+import { startMatch } from './game.js';
+import { makeCombat } from './combat.js';
 
-  if (mode === 'title') {
-    match.startAttract();
-    match.frozen = true;
-    match.time = 3.2; // let the demo settle into a readable pose
-    return;
+function seededRandom(seed) {
+  let s = seed >>> 0 || 1;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+export function applyShot(game, params) {
+  const shot = params.get('shot');
+  if (!shot) return false;
+  const seed = Number(params.get('seed') || 1);
+  const rand = seededRandom(seed);
+  const savedRandom = Math.random;
+  Math.random = rand;
+  try {
+    if (shot === 'start') {
+      game.mode = 'menu';
+      return true;
+    }
+    if (shot === 'play') {
+      startMatch(game, true);
+      game.mode = 'fight';
+      game.introTimer = 99;
+      // A real mid-fight: both fighters hurt, meters half full, close together.
+      game.p1.x = 560;
+      game.p2.x = 700;
+      game.p1.health = 64;
+      game.p2.health = 58;
+      game.p1.meter = 62;
+      game.p2.meter = 41;
+      game.p1.state = 'attack';
+      game.p1.stateFrame = 12;
+      game.p1.move = { startup: 11, active: 4, recovery: 16, reach: 96, damage: 10, knock: 5, launch: 0, meter: 11, hitstop: 7, sound: 'heavy' };
+      game.p1.moveName = 'heavy';
+      game.p2.state = 'hitstun';
+      game.p2.stateFrame = 4;
+      game.p2.flash = 6;
+      game.combat.sparks.push(
+        { x: 690, y: 500, vx: 2, vy: -2, life: 12, maxLife: 14, color: '#ffd166', size: 5 },
+        { x: 700, y: 510, vx: -3, vy: -1, life: 10, maxLife: 14, color: '#ff7a1a', size: 4 },
+        { x: 680, y: 495, vx: 1, vy: 2, life: 11, maxLife: 14, color: '#ffd166', size: 4 },
+      );
+      game.combat.stars.push({ x: 695, y: 505, life: 10, maxLife: 12, size: 42, rot: 0.3 });
+      game.combat.combo = { attacker: game.p1, hits: 3, timer: 40, damage: 23 };
+      game.combat.momentum = 34;
+      game.timeLeft = 41;
+      return true;
+    }
+    if (shot === 'end') {
+      startMatch(game, true);
+      game.mode = 'roundEnd';
+      game.endTimer = 20;
+      game.p1.roundsWon = 1;
+      game.p2.health = 0;
+      game.p2.state = 'ko';
+      game.p2.stateFrame = 10;
+      game.p2.x = 820;
+      game.p1.state = 'win';
+      game.p1.x = 560;
+      game.winner = game.p1;
+      game.timeLeft = 23;
+      game.combat = makeCombat();
+      return true;
+    }
+  } finally {
+    Math.random = savedRandom;
   }
-
-  match.mode = 'versus';
-  match.phase = 'fight';
-  match.phaseT = 0;
-  match.round = 1;
-
-  if (mode === 'cover') {
-    // A heavy landing: Pip's Cinder Slam connects, impact star bursting.
-    a.reset(700);
-    b.reset(830);
-    a.facing = 1; b.facing = -1;
-    a.hp = 78; b.hp = 54;
-    a.meter = 62; b.meter = 30;
-    a.state = 'attack'; a.attackKind = 'heavy'; a.attackT = 0.21; a.attackHasHit = true;
-    b.state = 'hit'; b.hitstun = 0.3; b.flash = 1; b.vx = 320;
-    match.timer = 42;
-    match.camera.x = 765;
-    match.camera.zoom = 1.42;
-    match.particles.hitBurst(800, 96, true, '#ffb347');
-    match.particles.burst(800, 96, 10, '#ff7a1e', 380, 7, 0.4, 'spark');
-    match.camera.addShake(0.3);
-  } else if (mode === 'fight') {
-    // A different beat: Bram leaps in with a diving kick, Pip guards low.
-    a.reset(560);
-    b.reset(1010);
-    a.facing = 1; b.facing = -1;
-    a.hp = 88; b.hp = 71;
-    a.meter = 40; b.meter = 88;
-    a.state = 'block'; a.stateT = 0.1;
-    b.state = 'attack'; b.attackKind = 'air'; b.attackT = 0.12; b.attackHasHit = false;
-    b.y = 150; b.vy = -140; b.onGround = false;
-    match.timer = 33;
-    match.camera.x = 785;
-    match.camera.zoom = 1.18;
-    match.particles.dust(560, 0, 8);
-  } else if (mode === 'ko') {
-    // The round's end: Bram flat on his back, X eyes, Pip victorious.
-    a.reset(690);
-    b.reset(880);
-    a.facing = 1; b.facing = -1;
-    a.hp = 46; b.hp = 0;
-    a.meter = 100; b.meter = 12;
-    a.state = 'win'; a.winT = 0.8; a.stateT = 0.8;
-    b.state = 'ko'; b.stateT = 1.2; b.vx = 0;
-    match.timer = 12;
-    match.round = 2;
-    a.roundsWon = 1; b.roundsWon = 0;
-    match.winner = a;
-    match.phase = 'roundEnd';
-    match.phaseT = 0.4;
-    match.showBanner('K.O.!', 'Pip takes round 2', '#ff5a3c', 2.2);
-    match.camera.x = 785;
-    match.camera.zoom = 1.3;
-    match.particles.burst(880, 60, 12, '#ffd34d', 300, 7, 0.5, 'spark');
-    match.particles.dust(880, 0, 10);
-  }
-
-  // One frozen render pass worth of camera smoothing, then hold.
-  match.camera.update(0.016, a, b);
-  match.time = 1.0;
+  return false;
 }

@@ -1,367 +1,511 @@
-// Ember Clash — everything the eye sees: the two fighters, the HUD and
-// the banners. Pip and Bram are drawn from the same skeleton but with
-// different silhouettes and colours, so they read apart at a glance.
-// A hit flash never bleaches a fighter white: it tints the fighter's own
-// palette toward warm amber and adds a coloured outline.
+// Ember Clash — render.js
+// One job: draw everything — the two fighters in every pose, the HUD, the
+// sparks, the impact stars and the banners. Fighters are drawn from shapes:
+// Pip a quick orange fox, Bram a broad grey-brown badger, distinct in
+// silhouette and colour at any distance.
 
-import { WORLD } from './config.js';
+import { VIEW_W, VIEW_H, FLOOR_Y, MAX_HEALTH, MAX_METER, STAGES } from './config.js';
 
-// Mix a hex colour toward amber by t (0..1). Keeps the fighter's own hue.
-function tint(hex, t) {
-  const n = parseInt(hex.slice(1), 16);
-  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
-  const m = (c, target) => Math.round(c + (target - c) * t);
-  return `rgb(${m(r, 255)},${m(g, 207)},${m(b, 77)})`;
-}
-
-function limb(ctx, x1, y1, x2, y2, w, color) {
-  ctx.strokeStyle = color;
-  ctx.lineWidth = w;
-  ctx.lineCap = 'round';
+function rr(ctx, x, y, w, h, r) {
   ctx.beginPath();
-  ctx.moveTo(x1, y1);
-  ctx.lineTo(x2, y2);
-  ctx.stroke();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
 }
 
-function ellipse(ctx, x, y, rx, ry, color) {
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
-  ctx.fill();
-}
+// --- fighters ---------------------------------------------------------------
 
-function circle(ctx, x, y, r, color) {
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.arc(x, y, r, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-export function drawFighter(ctx, f, cam, time) {
-  const [sx, sy] = cam.toScreen(f.x, f.y);
-  const z = cam.zoom;
-  const pal = f.def.palette;
-  const flash = f.flash;
-  const P = {};
-  for (const k of Object.keys(pal)) P[k] = flash > 0 ? tint(pal[k], flash * 0.55) : pal[k];
-  const pose = f.pose();
-
+function drawPip(ctx, f, t) {
+  const c = f.def.color;
+  const dark = f.def.dark;
+  const light = f.def.light;
+  const dir = f.facing;
   ctx.save();
-  ctx.translate(sx, sy);
-  if (pose.lying) {
-    // KO pose: flat on the back, head to the side, X eyes, dizzy stars.
-    ctx.scale(f.facing * z, z);
-    ctx.rotate(-0.06);
-    ellipse(ctx, 0, -16, 62, 17, P.furDark);
-    ellipse(ctx, 0, -24, 52, 15, P.fur);
-    ellipse(ctx, -6, -26, 30, 9, P.belly);
-    // Head slumped to the side.
-    circle(ctx, 66, -18, 22, P.fur);
-    if (f.which === 'pip') {
-      ctx.fillStyle = P.fur;
-      ctx.beginPath(); ctx.moveTo(56, -34); ctx.lineTo(50, -56); ctx.lineTo(66, -40); ctx.closePath(); ctx.fill();
-    }
-    // X eyes: the readable "out cold" signal.
-    ctx.strokeStyle = P.eye;
-    ctx.lineWidth = 3;
-    for (const [ex, ey] of [[60, -22], [72, -20]]) {
-      ctx.beginPath();
-      ctx.moveTo(ex - 4, ey - 4); ctx.lineTo(ex + 4, ey + 4);
-      ctx.moveTo(ex + 4, ey - 4); ctx.lineTo(ex - 4, ey + 4);
-      ctx.stroke();
-    }
-    // Dizzy stars circling the head.
-    for (let i = 0; i < 3; i++) {
-      const a = time * 2.4 + (i * Math.PI * 2) / 3;
-      const px = 66 + Math.cos(a) * 30;
-      const py = -44 + Math.sin(a) * 8;
-      drawMiniStar(ctx, px, py, 6, '#ffd34d');
-    }
-    limb(ctx, 30, -28, 52, -44, 8, P.fur);
-    limb(ctx, -30, -20, -52, -34, 9, P.furDark);
-    if (f.which === 'pip') {
-      limb(ctx, -58, -18, -84, -30, 10, P.flame);
-      circle(ctx, -88, -32, 7, P.flameCore);
-    }
-    ctx.restore();
-    return;
+  ctx.translate(f.x, f.y);
+  ctx.scale(dir, 1);
+  const bob = f.state === 'idle' ? Math.sin(t * 0.12) * 2 : 0;
+  const down = f.state === 'down' || f.state === 'ko';
+  if (down) {
+    // KO pose: lying on the floor, X eyes, dizzy stars circling above.
+    ctx.rotate(-Math.PI / 2 + 0.12);
+    ctx.translate(0, -6);
+  } else if (f.state === 'launched') {
+    ctx.rotate(-0.5);
+  } else if (f.state === 'hitstun') {
+    ctx.rotate(-0.16);
+  } else if (f.state === 'attack' && f.moveName === 'heavy') {
+    ctx.rotate(0.14);
   }
-
-  ctx.scale(f.facing * z, z);
-  ctx.rotate(pose.lean);
-  const crouch = pose.crouch * 18;
-  const bob = f.state === 'idle' ? Math.sin(time * 2.4 + f.id * 2) * 2.5 : 0;
-  const hipY = -72 + crouch;
-  const shoulderY = -118 + crouch + bob * 0.4;
-  const headY = -152 + crouch + bob;
-
-  // --- Tail (behind the body). Pip: long flame-tipped tail. Bram: stub. ---
-  if (f.which === 'pip') {
-    const wag = Math.sin(time * 5 + f.id) * 6;
-    limb(ctx, -24, -88, -52, -104 + wag, 13, P.fur);
-    limb(ctx, -52, -104 + wag, -66, -84 + wag, 11, P.flame);
-    circle(ctx, -67, -82 + wag, 8, P.flameCore);
-  } else {
-    limb(ctx, -26, -86, -40, -78, 12, P.furDark);
-  }
-
-  // --- Legs. ---
-  const legSwing = pose.legF * 26;
-  limb(ctx, -8, hipY, -14 + legSwing * 0.4, -6, 13, P.pants);
-  limb(ctx, 8, hipY, 16 - legSwing * 0.4, -6, 13, P.pants);
-  ellipse(ctx, -14 + legSwing * 0.4, -4, 11, 5, P.glove);
-  ellipse(ctx, 16 - legSwing * 0.4, -4, 11, 5, P.glove);
-
-  // --- Body: Bram is a broad boulder, Pip a lean fox. ---
-  const bw = f.which === 'bram' ? 38 : 30;
-  ellipse(ctx, 0, -102 + crouch, bw, 40 - crouch * 0.3, P.fur);
-  ellipse(ctx, 4, -96 + crouch, bw - 12, 28, P.belly);
-  if (f.which === 'bram') {
-    // Stone pauldron on the front shoulder.
-    circle(ctx, 16, shoulderY + 2, 15, '#8d8578');
-    circle(ctx, 16, shoulderY + 2, 9, '#6b6357');
-    // Badger back stripe.
-    limb(ctx, -6, -138 + crouch, -10, -78, 5, P.belly);
-  }
-
-  // --- Back arm, then head, then front arm (so the front arm reads). ---
-  arm(ctx, -12, shoulderY, pose.armB + 0.5, P);
-  drawHead(ctx, f, P, headY, time);
-  arm(ctx, 12, shoulderY, pose.armF, P);
-
-  // --- Hit tint outline: a warm amber ring, never a white wash. ---
-  if (flash > 0) {
-    ctx.save();
-    ctx.globalAlpha = flash * 0.85;
-    ctx.strokeStyle = '#ffc23d';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.ellipse(0, -84 + crouch, 46, 82, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
-  ctx.restore();
-}
-
-function arm(ctx, sx, sy, angle, P) {
-  const ex = sx + Math.cos(angle) * 40;
-  const ey = sy + Math.sin(angle) * 40;
-  limb(ctx, sx, sy, ex, ey, 11, P.fur);
-  circle(ctx, ex, ey, 9, P.glove);
-}
-
-function drawHead(ctx, f, P, headY, time) {
-  const pip = f.which === 'pip';
-  circle(ctx, 8, headY, pip ? 25 : 27, P.fur);
-  if (pip) {
-    // Tall fox ears.
-    ctx.fillStyle = P.fur;
-    ctx.beginPath(); ctx.moveTo(-6, headY - 18); ctx.lineTo(-14, headY - 46); ctx.lineTo(6, headY - 26); ctx.closePath(); ctx.fill();
-    ctx.beginPath(); ctx.moveTo(14, headY - 20); ctx.lineTo(20, headY - 48); ctx.lineTo(28, headY - 22); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = P.ear;
-    ctx.beginPath(); ctx.moveTo(-8, headY - 24); ctx.lineTo(-12, headY - 40); ctx.lineTo(-1, headY - 28); ctx.closePath(); ctx.fill();
-    // Ember tuft on the forehead.
-    drawMiniStar(ctx, 8, headY - 24, 5, P.flame);
-    // Muzzle + nose.
-    ellipse(ctx, 26, headY + 6, 12, 8, P.belly);
-    circle(ctx, 36, headY + 2, 4, P.eye);
-  } else {
-    // Round badger ears and the white face stripe.
-    circle(ctx, -10, headY - 22, 8, P.ear);
-    circle(ctx, 24, headY - 22, 8, P.ear);
-    ellipse(ctx, 12, headY - 2, 13, 20, P.belly);
-    ellipse(ctx, 26, headY + 8, 10, 7, P.belly);
-    circle(ctx, 36, headY + 4, 4, P.eye);
-  }
-  // Eye: a bright dot, or X when dizzied (never used standing, kept for hits).
-  const eyeY = headY - 4;
-  if (f.state === 'hit') {
-    ctx.strokeStyle = P.eye;
+  const h = f.def.height;
+  // Tail with a flame tip, swaying.
+  const wag = Math.sin(t * 0.15 + f.walkPhase) * 8;
+  ctx.fillStyle = c;
+  ctx.beginPath();
+  ctx.moveTo(-22, -52 + bob);
+  ctx.quadraticCurveTo(-58, -66 + wag, -64, -34 + wag);
+  ctx.quadraticCurveTo(-40, -28, -24, -40 + bob);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#ffd166';
+  ctx.beginPath();
+  ctx.arc(-60, -36 + wag, 9, 0, Math.PI * 2);
+  ctx.fill();
+  // Legs.
+  ctx.fillStyle = dark;
+  const step = f.state === 'walk' ? Math.sin(f.walkPhase * 2) * 7 : 0;
+  ctx.fillRect(-14, -30, 9, 30);
+  ctx.fillRect(5 + step * 0.4, -30, 9, 30 - Math.abs(step) * 0.5);
+  // Body.
+  ctx.fillStyle = c;
+  ctx.beginPath();
+  ctx.ellipse(0, -58 + bob, 26, 34, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fff3e0';
+  ctx.beginPath();
+  ctx.ellipse(10, -48 + bob, 13, 20, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Head.
+  ctx.fillStyle = c;
+  ctx.beginPath();
+  ctx.arc(8, -102 + bob, 21, 0, Math.PI * 2);
+  ctx.fill();
+  // Ears.
+  ctx.beginPath();
+  ctx.moveTo(-6, -116 + bob);
+  ctx.lineTo(-2, -134 + bob);
+  ctx.lineTo(8, -118 + bob);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(14, -118 + bob);
+  ctx.lineTo(24, -132 + bob);
+  ctx.lineTo(28, -114 + bob);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = light;
+  ctx.beginPath();
+  ctx.moveTo(0, -116 + bob);
+  ctx.lineTo(3, -126 + bob);
+  ctx.lineTo(7, -117 + bob);
+  ctx.closePath();
+  ctx.fill();
+  // Snout.
+  ctx.fillStyle = '#fff3e0';
+  ctx.beginPath();
+  ctx.ellipse(24, -96 + bob, 10, 7, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#222';
+  ctx.beginPath();
+  ctx.arc(32, -98 + bob, 3, 0, Math.PI * 2);
+  ctx.fill();
+  // Eyes: X when KO'd, bright otherwise.
+  if (down) {
+    ctx.strokeStyle = '#222';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.moveTo(12, eyeY - 3); ctx.lineTo(20, eyeY + 3);
-    ctx.moveTo(20, eyeY - 3); ctx.lineTo(12, eyeY + 3);
+    ctx.moveTo(2, -110 + bob); ctx.lineTo(10, -102 + bob);
+    ctx.moveTo(10, -110 + bob); ctx.lineTo(2, -102 + bob);
     ctx.stroke();
   } else {
-    circle(ctx, 16, eyeY, 3.5, P.eye);
-    circle(ctx, 17.5, eyeY - 1, 1.2, '#ffffff');
+    ctx.fillStyle = '#1c0f00';
+    ctx.beginPath();
+    ctx.arc(14, -106 + bob, 3.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Arms: guard up when blocking, extended on attacks.
+  ctx.strokeStyle = dark;
+  ctx.lineWidth = 8;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  if (f.state === 'attack' && (f.moveName === 'jab' || f.moveName === 'heavy')) {
+    const reach = f.moveName === 'jab' ? 44 : 58;
+    ctx.moveTo(14, -66 + bob);
+    ctx.lineTo(14 + reach, -70 + bob);
+  } else if (f.blocking || f.state === 'blockstun') {
+    ctx.moveTo(6, -70 + bob);
+    ctx.lineTo(26, -88 + bob);
+    ctx.moveTo(2, -58 + bob);
+    ctx.lineTo(24, -72 + bob);
+  } else if (f.state === 'attack' && f.moveName === 'sweep') {
+    ctx.moveTo(10, -40 + bob);
+    ctx.lineTo(40, -26);
+  } else {
+    ctx.moveTo(12, -66 + bob);
+    ctx.lineTo(26, -52 + bob);
+  }
+  ctx.stroke();
+  // Amber hit-flash: a translucent tint that keeps the fighter's own colours.
+  if (f.flash > 0) {
+    ctx.globalAlpha = (f.flash / 8) * 0.45;
+    ctx.fillStyle = '#ffb347';
+    ctx.beginPath();
+    ctx.ellipse(0, -58 + bob, 30, 62, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+  // Ember surge glow when low on health.
+  if (f.health <= 30 && f.health > 0 && f.state !== 'ko') {
+    ctx.globalAlpha = 0.25 + 0.15 * Math.sin(t * 0.25);
+    ctx.strokeStyle = '#ff5c1a';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.ellipse(0, -58 + bob, 36, 68, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+  // Dizzy stars circling a KO'd fighter.
+  if (down) {
+    for (let i = 0; i < 3; i++) {
+      const a = t * 0.08 + (i * Math.PI * 2) / 3;
+      const sx = f.x + Math.cos(a) * 34;
+      const sy = f.y - 66 + Math.sin(a) * 10;
+      drawStar(ctx, sx, sy, 9, '#ffd166');
+    }
   }
 }
 
-function drawMiniStar(ctx, x, y, r, color) {
+function drawBram(ctx, f, t) {
+  const c = f.def.color;
+  const dark = f.def.dark;
+  const light = f.def.light;
+  const dir = f.facing;
+  ctx.save();
+  ctx.translate(f.x, f.y);
+  ctx.scale(dir, 1);
+  const bob = f.state === 'idle' ? Math.sin(t * 0.1 + 1) * 1.5 : 0;
+  const down = f.state === 'down' || f.state === 'ko';
+  if (down) {
+    ctx.rotate(-Math.PI / 2 + 0.1);
+    ctx.translate(0, -8);
+  } else if (f.state === 'launched') {
+    ctx.rotate(0.45);
+  } else if (f.state === 'hitstun') {
+    ctx.rotate(-0.12);
+  } else if (f.state === 'attack' && f.moveName === 'heavy') {
+    ctx.rotate(0.18);
+  }
+  const h = f.def.height;
+  // Legs: thick and planted.
+  ctx.fillStyle = dark;
+  const step = f.state === 'walk' ? Math.sin(f.walkPhase * 2) * 5 : 0;
+  ctx.fillRect(-24, -34, 16, 34);
+  ctx.fillRect(10 + step * 0.4, -34, 16, 34 - Math.abs(step) * 0.5);
+  // Body: a broad boulder of a badger.
+  ctx.fillStyle = c;
+  ctx.beginPath();
+  ctx.ellipse(0, -66 + bob, 38, 44, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = light;
+  ctx.beginPath();
+  ctx.ellipse(8, -56 + bob, 22, 28, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Head with the badger stripe.
+  ctx.fillStyle = c;
+  ctx.beginPath();
+  ctx.arc(10, -118 + bob, 24, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#f5f0e6';
+  ctx.beginPath();
+  ctx.ellipse(10, -118 + bob, 10, 22, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Ears.
+  ctx.fillStyle = dark;
+  ctx.beginPath();
+  ctx.arc(-8, -138 + bob, 7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(26, -136 + bob, 7, 0, Math.PI * 2);
+  ctx.fill();
+  // Snout.
+  ctx.fillStyle = light;
+  ctx.beginPath();
+  ctx.ellipse(30, -110 + bob, 11, 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#222';
+  ctx.beginPath();
+  ctx.arc(39, -112 + bob, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+  // Eyes.
+  if (down) {
+    ctx.strokeStyle = '#222';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(2, -126 + bob); ctx.lineTo(12, -118 + bob);
+    ctx.moveTo(12, -126 + bob); ctx.lineTo(2, -118 + bob);
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = '#1c0f00';
+    ctx.beginPath();
+    ctx.arc(16, -122 + bob, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Arms: huge paws, claws on the heavy.
+  ctx.strokeStyle = dark;
+  ctx.lineWidth = 12;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  if (f.state === 'attack' && f.moveName === 'heavy') {
+    ctx.moveTo(20, -80 + bob);
+    ctx.lineTo(20 + 78, -84 + bob);
+    ctx.stroke();
+    ctx.strokeStyle = '#e8e0d0';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(98, -90 + bob); ctx.lineTo(108, -84 + bob);
+    ctx.moveTo(98, -84 + bob); ctx.lineTo(108, -78 + bob);
+    ctx.stroke();
+  } else if (f.state === 'attack' && f.moveName === 'sweep') {
+    ctx.moveTo(16, -50 + bob);
+    ctx.lineTo(52, -30);
+    ctx.stroke();
+  } else if (f.blocking || f.state === 'blockstun') {
+    ctx.moveTo(10, -84 + bob);
+    ctx.lineTo(34, -104 + bob);
+    ctx.moveTo(4, -66 + bob);
+    ctx.lineTo(32, -84 + bob);
+    ctx.stroke();
+  } else {
+    ctx.moveTo(18, -80 + bob);
+    ctx.lineTo(38, -62 + bob);
+    ctx.stroke();
+  }
+  if (f.flash > 0) {
+    ctx.globalAlpha = (f.flash / 8) * 0.45;
+    ctx.fillStyle = '#ffb347';
+    ctx.beginPath();
+    ctx.ellipse(0, -66 + bob, 42, 72, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+  if (f.health <= 30 && f.health > 0 && f.state !== 'ko') {
+    ctx.globalAlpha = 0.25 + 0.15 * Math.sin(t * 0.25);
+    ctx.strokeStyle = '#ff5c1a';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.ellipse(0, -66 + bob, 48, 78, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+  if (down) {
+    for (let i = 0; i < 3; i++) {
+      const a = t * 0.08 + (i * Math.PI * 2) / 3;
+      const sx = f.x + Math.cos(a) * 40;
+      const sy = f.y - 76 + Math.sin(a) * 10;
+      drawStar(ctx, sx, sy, 10, '#ffd166');
+    }
+  }
+}
+
+export function drawFighter(ctx, f, t) {
+  if (f.id === 'pip') drawPip(ctx, f, t);
+  else drawBram(ctx, f, t);
+}
+
+export function drawStar(ctx, x, y, r, color) {
   ctx.fillStyle = color;
   ctx.beginPath();
   for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * Math.PI * 2;
-    const rr = i % 2 === 0 ? r : r * 0.4;
-    ctx[i === 0 ? 'moveTo' : 'lineTo'](x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+    const a = (i * Math.PI) / 4 - Math.PI / 2;
+    const rad = i % 2 === 0 ? r : r * 0.42;
+    const px = x + Math.cos(a) * rad;
+    const py = y + Math.sin(a) * rad;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
   }
-  ctx.closePath(); ctx.fill();
+  ctx.closePath();
+  ctx.fill();
 }
 
-// ---------------------------------------------------------------- HUD ----
+// --- effects ----------------------------------------------------------------
 
-export function drawHUD(ctx, match) {
-  const [a, b] = match.fighters;
-  bar(ctx, 28, 22, 540, 26, a, false);
-  bar(ctx, 712, 22, 540, 26, b, true);
-  // Names and round pips.
-  ctx.textAlign = 'left';
-  ctx.font = 'bold 17px system-ui, sans-serif';
-  ctx.fillStyle = '#fff';
-  ctx.fillText(`P1 · ${a.def.name} ${a.def.title}`, 30, 92);
-  ctx.textAlign = 'right';
-  ctx.fillText(`P2 · ${b.def.name} ${b.def.title}`, 1250, 92);
-  pips(ctx, 30, 110, a.roundsWon, '#ffb347');
-  pips(ctx, 1250, 110, b.roundsWon, '#c9b458', true);
-  // Timer badge in the middle.
-  ctx.fillStyle = 'rgba(20,10,20,0.72)';
-  ctx.beginPath();
-  ctx.moveTo(640, 8); ctx.lineTo(690, 8); ctx.lineTo(682, 62); ctx.lineTo(598, 62); ctx.lineTo(590, 8);
-  ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = '#ffd34d';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 34px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(String(Math.max(0, Math.ceil(match.timer))), 640, 48);
-  // Round label under the timer.
-  ctx.font = 'bold 13px system-ui, sans-serif';
-  ctx.fillStyle = '#ffd34d';
-  ctx.fillText(`ROUND ${match.round}`, 640, 82);
-  // Mode + mute hint, bottom corners, out of the stage's way.
-  ctx.font = '13px system-ui, sans-serif';
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  ctx.textAlign = 'left';
-  ctx.fillText(match.mode === 'versus' ? '2 PLAYERS · P1: A/D + F/G/H · P2: Arrows + , . /' : 'VS CPU · A/D move · W jump · F light · G heavy · H special', 28, 706);
-  ctx.textAlign = 'right';
-  ctx.fillText('M mute · P pause · Esc menu', 1252, 706);
+export function drawEffects(ctx, combat) {
+  for (const s of combat.sparks) {
+    ctx.globalAlpha = Math.max(0, s.life / s.maxLife);
+    ctx.fillStyle = s.color;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  for (const st of combat.stars) {
+    const p = st.life / st.maxLife;
+    ctx.globalAlpha = p;
+    drawStar(ctx, st.x, st.y, st.size * (0.6 + 0.4 * p), '#ffffff');
+    ctx.globalAlpha = p * 0.8;
+    drawStar(ctx, st.x, st.y, st.size * 0.55 * p, '#ffd166');
+  }
+  ctx.globalAlpha = 1;
+  for (const pr of combat.projectiles) {
+    ctx.fillStyle = '#ff7a1a';
+    ctx.beginPath();
+    ctx.arc(pr.x, pr.y, 16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffd166';
+    ctx.beginPath();
+    ctx.arc(pr.x, pr.y, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,122,26,0.5)';
+    ctx.beginPath();
+    ctx.arc(pr.x - pr.vx * 2, pr.y, 10, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (const sw of combat.shockwaves) {
+    const p = sw.life / sw.maxLife;
+    ctx.globalAlpha = p * 0.7;
+    ctx.fillStyle = '#c9b8a3';
+    ctx.beginPath();
+    ctx.ellipse(sw.x, sw.y - 10, 90 * (1 - p * 0.4), 26 * p + 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+  for (const t of combat.floatingTexts) {
+    ctx.globalAlpha = Math.min(1, t.life / 20);
+    ctx.font = `900 ${t.size}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+    ctx.strokeText(t.text, t.x, t.y);
+    ctx.fillStyle = t.color;
+    ctx.fillText(t.text, t.x, t.y);
+  }
+  ctx.globalAlpha = 1;
 }
 
-function bar(ctx, x, y, w, h, f, flip) {
-  // Frame.
-  ctx.fillStyle = 'rgba(10,6,10,0.7)';
-  ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
-  // Empty track.
-  ctx.fillStyle = '#3d1420';
+// --- HUD --------------------------------------------------------------------
+
+function healthBar(ctx, x, y, w, h, frac, color, flip) {
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  rr(ctx, x - 3, y - 3, w + 6, h + 6, 6);
+  ctx.fill();
+  ctx.fillStyle = '#2a1210';
   ctx.fillRect(x, y, w, h);
-  // Fill: Pip burns orange, Bram is stone gold.
-  const frac = Math.max(0, f.hp / WORLD.maxHp);
+  const fw = Math.max(0, w * frac);
   const grad = ctx.createLinearGradient(x, y, x + w, y);
-  if (f.which === 'pip') { grad.addColorStop(0, '#ff7a1e'); grad.addColorStop(1, '#ffc23d'); }
-  else { grad.addColorStop(0, '#b8a05a'); grad.addColorStop(1, '#e8d9a0'); }
+  grad.addColorStop(0, color);
+  grad.addColorStop(1, '#ffd166');
   ctx.fillStyle = grad;
-  const fw = Math.round(w * frac);
   if (flip) ctx.fillRect(x + w - fw, y, fw, h);
   else ctx.fillRect(x, y, fw, h);
-  // Low-health pulse.
-  if (frac < 0.25) {
-    ctx.fillStyle = `rgba(255,60,40,${0.25 + 0.2 * Math.sin(Date.now() / 130)})`;
-    ctx.fillRect(x, y, w, h);
-  }
-  ctx.strokeStyle = '#fff';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(x, y, w, h);
-  // Meter bar underneath.
-  const my = y + h + 6;
-  ctx.fillStyle = 'rgba(10,6,10,0.7)';
-  ctx.fillRect(x - 2, my - 2, w + 4, 12);
-  ctx.fillStyle = '#1d2a44';
-  ctx.fillRect(x, my, w, 8);
-  const mw = Math.round(w * (f.meter / WORLD.maxMeter));
-  ctx.fillStyle = f.meter >= WORLD.specialCost ? '#37d0ff' : '#2a7ea8';
-  if (flip) ctx.fillRect(x + w - mw, my, mw, 8);
-  else ctx.fillRect(x, my, mw, 8);
-  ctx.strokeStyle = 'rgba(255,255,255,0.6)';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(x, my, w, 8);
-  if (f.meter >= WORLD.specialCost) {
-    ctx.fillStyle = '#bff1ff';
-    ctx.font = 'bold 10px system-ui, sans-serif';
-    ctx.textAlign = flip ? 'right' : 'left';
-    ctx.fillText('SPECIAL READY', flip ? x + w : x, my + 20);
-  }
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.fillRect(x, y, w, 3);
 }
 
-function pips(ctx, x, y, won, color, right) {
+function meterBar(ctx, x, y, w, h, frac, color, flip) {
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  rr(ctx, x - 2, y - 2, w + 4, h + 4, 5);
+  ctx.fill();
+  ctx.fillStyle = '#101418';
+  ctx.fillRect(x, y, w, h);
+  const fw = Math.max(0, w * frac);
+  ctx.fillStyle = color;
+  if (flip) ctx.fillRect(x + w - fw, y, fw, h);
+  else ctx.fillRect(x, y, fw, h);
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.fillRect(x + w * 0.5 - 1, y, 2, h);
+}
+
+export function drawHud(ctx, game) {
+  const { p1, p2, timeLeft, round, stage } = game;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  // Names + health.
+  ctx.font = '900 26px system-ui, sans-serif';
+  ctx.fillStyle = '#fff';
+  ctx.shadowColor = 'rgba(0,0,0,0.8)';
+  ctx.shadowBlur = 6;
+  ctx.fillText('PIP', 36, 52);
+  ctx.textAlign = 'right';
+  ctx.fillText('BRAM', VIEW_W - 36, 52);
+  ctx.shadowBlur = 0;
+  healthBar(ctx, 36, 60, 480, 22, p1.health / MAX_HEALTH, '#ff7a1a', false);
+  healthBar(ctx, VIEW_W - 36 - 480, 60, 480, 22, p2.health / MAX_HEALTH, '#8a7a66', true);
+  // Round pips.
   for (let i = 0; i < 2; i++) {
-    const px = right ? x - i * 26 : x + i * 26;
+    ctx.fillStyle = i < p1.roundsWon ? '#ffd166' : 'rgba(255,255,255,0.25)';
     ctx.beginPath();
-    ctx.arc(px, y, 8, 0, Math.PI * 2);
-    ctx.fillStyle = i < won ? color : 'rgba(255,255,255,0.25)';
+    ctx.arc(52 + i * 26, 100, 8, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+    ctx.fillStyle = i < p2.roundsWon ? '#ffd166' : 'rgba(255,255,255,0.25)';
+    ctx.beginPath();
+    ctx.arc(VIEW_W - 52 - i * 26, 100, 8, 0, Math.PI * 2);
+    ctx.fill();
   }
+  // Timer.
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.beginPath();
+  ctx.arc(VIEW_W / 2, 66, 34, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = timeLeft <= 10 ? '#ff3b30' : '#fff';
+  ctx.font = '900 34px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(String(Math.ceil(timeLeft)), VIEW_W / 2, 78);
+  // Round + stage line, clear of the stage art.
+  ctx.font = '700 16px system-ui, sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.fillText(`ROUND ${round}  •  ${stage.name}`, VIEW_W / 2, 122);
+  // Momentum bar: who is winning the recent exchanges.
+  const mw = 220;
+  const mx = VIEW_W / 2 - mw / 2;
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  rr(ctx, mx - 2, 132, mw + 4, 12, 6);
+  ctx.fill();
+  ctx.fillStyle = '#ff7a1a';
+  const m = game.combat.momentum;
+  if (m > 0) ctx.fillRect(VIEW_W / 2, 134, (mw / 2) * (m / 100), 8);
+  else if (m < 0) ctx.fillRect(VIEW_W / 2 + (mw / 2) * (m / 100), 134, (mw / 2) * (-m / 100), 8);
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
+  ctx.font = '700 11px system-ui, sans-serif';
+  ctx.fillText('MOMENTUM', VIEW_W / 2, 160);
+  // Meters.
+  meterBar(ctx, 36, VIEW_H - 34, 300, 14, p1.meter / MAX_METER, '#ff9f1c', false);
+  meterBar(ctx, VIEW_W - 36 - 300, VIEW_H - 34, 300, 14, p2.meter / MAX_METER, '#7fd4ff', true);
+  ctx.font = '700 13px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffd166';
+  ctx.fillText('SPECIAL [R] — 50', 36, VIEW_H - 42);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#bfe9ff';
+  ctx.fillText('SPECIAL [L] — 50', VIEW_W - 36, VIEW_H - 42);
+  // Combo counter, big at the side of the attacker.
+  const cb = game.combat.combo;
+  if (cb.hits >= 2) {
+    const atk = cb.attacker;
+    const x = atk.id === 'pip' ? 150 : VIEW_W - 150;
+    ctx.textAlign = 'center';
+    ctx.font = '900 44px system-ui, sans-serif';
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+    ctx.strokeText(`${cb.hits}`, x, 260);
+    ctx.fillStyle = '#ffd166';
+    ctx.fillText(`${cb.hits}`, x, 260);
+    ctx.font = '900 22px system-ui, sans-serif';
+    ctx.strokeText('HIT COMBO', x, 290);
+    ctx.fillStyle = '#fff';
+    ctx.fillText('HIT COMBO', x, 290);
+  }
+  ctx.textAlign = 'left';
 }
 
-// ------------------------------------------------------------- banners ----
-
-export function drawBanner(ctx, text, sub, color, scale) {
+export function drawBanner(ctx, text, sub, color) {
   ctx.save();
   ctx.textAlign = 'center';
-  ctx.translate(640, 300);
-  ctx.scale(scale || 1, scale || 1);
-  ctx.font = 'bold 92px system-ui, sans-serif';
-  ctx.lineWidth = 14;
-  ctx.strokeStyle = 'rgba(20,8,4,0.85)';
-  ctx.strokeText(text, 0, 0);
-  ctx.fillStyle = color || '#ffd34d';
-  ctx.fillText(text, 0, 0);
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.fillRect(0, 250, VIEW_W, 150);
+  ctx.font = '900 92px system-ui, sans-serif';
+  ctx.lineWidth = 12;
+  ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+  ctx.strokeText(text, VIEW_W / 2, 340);
+  ctx.fillStyle = color;
+  ctx.fillText(text, VIEW_W / 2, 340);
   if (sub) {
-    ctx.font = 'bold 26px system-ui, sans-serif';
-    ctx.lineWidth = 7;
-    ctx.strokeText(sub, 0, 48);
+    ctx.font = '700 26px system-ui, sans-serif';
     ctx.fillStyle = '#fff';
-    ctx.fillText(sub, 0, 48);
+    ctx.fillText(sub, VIEW_W / 2, 382);
   }
   ctx.restore();
-}
-
-export function drawTitle(ctx, match, time) {
-  ctx.fillStyle = 'rgba(16,8,24,0.45)';
-  ctx.fillRect(0, 0, 1280, 720);
-  ctx.textAlign = 'center';
-  ctx.font = 'bold 96px system-ui, sans-serif';
-  ctx.lineWidth = 12;
-  ctx.strokeStyle = 'rgba(20,8,4,0.9)';
-  ctx.strokeText('EMBER CLASH', 640, 190);
-  const g = ctx.createLinearGradient(0, 110, 0, 200);
-  g.addColorStop(0, '#ffc23d');
-  g.addColorStop(1, '#ff5a1e');
-  ctx.fillStyle = g;
-  ctx.fillText('EMBER CLASH', 640, 190);
-  ctx.font = 'bold 24px system-ui, sans-serif';
-  ctx.fillStyle = '#ffe3b3';
-  ctx.fillText('Pip the Ember Fox  vs  Bram the Boulder Badger', 640, 232);
-  ctx.font = '18px system-ui, sans-serif';
-  ctx.fillStyle = '#fff';
-  ctx.fillText('Best of 3 rounds · 60 seconds · first to 2 round wins', 640, 266);
-  // Menu buttons.
-  const blink = Math.sin(time * 4) > -0.2;
-  button(ctx, 640, 350, 420, 58, '1 — VS CPU  (you are Pip)', match.hover === 0, blink);
-  button(ctx, 640, 424, 420, 58, '2 — TWO PLAYERS  (Pip vs Bram)', match.hover === 1, blink);
-  button(ctx, 640, 498, 420, 58, 'Watch the demo fight', match.hover === 2, blink);
-  ctx.font = '15px system-ui, sans-serif';
-  ctx.fillStyle = 'rgba(255,255,255,0.8)';
-  ctx.fillText('P1: A/D move · W jump · S block · F light · G heavy · H special', 640, 580);
-  ctx.fillText('P2: ←/→ move · ↑ jump · ↓ block · , light · . heavy · / special', 640, 606);
-  ctx.fillText('Click a button or press 1 / 2 / 3 · Enter starts VS CPU', 640, 640);
-}
-
-function button(ctx, cx, cy, w, h, label, hover, blink) {
-  ctx.fillStyle = hover ? 'rgba(255,160,60,0.92)' : 'rgba(20,10,20,0.78)';
-  ctx.strokeStyle = hover ? '#fff' : '#ffb347';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.roundRect(cx - w / 2, cy - h / 2, w, h, 10);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = hover ? '#241207' : (blink ? '#ffe3b3' : '#fff');
-  ctx.font = 'bold 20px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(label, cx, cy + 7);
 }

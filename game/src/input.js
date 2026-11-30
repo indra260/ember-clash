@@ -1,77 +1,108 @@
-// Ember Clash — keyboard input for two players plus menu keys.
-// One job: turn raw key events into per-player intents with edge detection
-// (a press counts once, a hold keeps steering). Mouse clicks on menu
-// buttons are reported through the same pressed set.
+// Ember Clash — input.js
+// One job: read the keyboard and mouse, and hand the game buffered, edge-triggered
+// inputs. An 8-frame buffer means a press slightly early still comes out (criterion 3:
+// inputs that come out when you mean them).
 
-import { CONTROLS } from './config.js';
+import { INPUT_BUFFER_FRAMES } from './config.js';
 
-export class Input {
-  constructor() {
-    this.down = new Set();
-    this.pressed = new Set(); // edge-triggered, cleared once per frame
-    this.mouse = { x: 0, y: 0, clicked: false };
-    this.anyKey = false;
-    window.addEventListener('keydown', (e) => {
-      if (e.repeat) return;
-      this.down.add(e.code);
-      this.pressed.add(e.code);
-      this.anyKey = true;
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
-    });
-    window.addEventListener('keyup', (e) => this.down.delete(e.code));
-    window.addEventListener('blur', () => { this.down.clear(); });
-    // Mouse coords are scaled into the 1280x720 game space, so menu
-    // buttons line up even when the canvas is shown smaller.
-    window.addEventListener('mousemove', (e) => {
-      const r = e.target.getBoundingClientRect ? e.target.getBoundingClientRect() : null;
-      if (r && r.width > 0) {
-        this.mouse.x = (e.clientX - r.left) * (1280 / r.width);
-        this.mouse.y = (e.clientY - r.top) * (720 / r.height);
-      }
-    });
-    window.addEventListener('mousedown', (e) => {
-      const c = e.target;
-      if (c && c.getBoundingClientRect) {
-        const r = c.getBoundingClientRect();
-        this.mouse.x = (e.clientX - r.left) * (1280 / r.width);
-        this.mouse.y = (e.clientY - r.top) * (720 / r.height);
-      }
-      this.mouse.clicked = true;
-      this.anyKey = true;
-    });
+// Player 1: A/D move, W jump, S block, F light, G heavy, R special.
+// Player 2: arrows move/jump, Down block, J light, K heavy, L special.
+export const P1_KEYS = {
+  left: ['KeyA'], right: ['KeyD'], up: ['KeyW'], block: ['KeyS'],
+  light: ['KeyF'], heavy: ['KeyG'], special: ['KeyR'],
+};
+export const P2_KEYS = {
+  left: ['ArrowLeft'], right: ['ArrowRight'], up: ['ArrowUp'], block: ['ArrowDown'],
+  light: ['KeyJ'], heavy: ['KeyK'], special: ['KeyL'],
+};
+export const MENU_KEYS = {
+  startCpu: ['Digit1'], startVersus: ['Digit2'], confirm: ['Enter', 'Space'],
+  mute: ['KeyM'], back: ['Escape'],
+};
+
+const held = new Set();
+const pressedQueue = []; // { code, frame } in arrival order, consumed by the game.
+
+export function installInput(canvas, onMenuClick) {
+  window.addEventListener('keydown', (e) => {
+    if (e.repeat) return;
+    held.add(e.code);
+    pressedQueue.push({ code: e.code, at: performance.now() });
+    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) {
+      e.preventDefault();
+    }
+  });
+  window.addEventListener('keyup', (e) => held.delete(e.code));
+  window.addEventListener('blur', () => held.clear());
+  canvas.addEventListener('mousedown', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = (e.clientX - rect.left) * (canvas.width / rect.width);
+    const y = (e.clientY - rect.top) * (canvas.height / rect.height);
+    if (onMenuClick) onMenuClick(x, y);
+  });
+}
+
+export function isHeld(code) {
+  return held.has(code);
+}
+
+export function anyPressed(codes) {
+  for (let i = pressedQueue.length - 1; i >= 0; i--) {
+    if (codes.includes(pressedQueue[i].code)) return true;
   }
+  return false;
+}
 
-  // Per-player intent for this frame. `facing` is +1 when the foe is to
-  // the right: holding away from the foe blocks, like a classic fighter.
-  player(which, facing) {
-    const map = CONTROLS[which];
-    const held = (code) => this.down.has(code);
-    const hit = (code) => this.pressed.has(code);
-    const toward = facing > 0 ? map.right : map.left;
-    const away = facing > 0 ? map.left : map.right;
-    return {
-      left: held(map.left),
-      right: held(map.right),
-      toward: held(toward),
-      away: held(away),
-      block: held(map.block) || held(away),
-      jump: hit(map.jump),
-      light: hit(map.light),
-      heavy: hit(map.heavy),
-      special: hit(map.special),
-    };
+export function consumePressed(codes) {
+  for (let i = 0; i < pressedQueue.length; i++) {
+    if (codes.includes(pressedQueue[i].code)) {
+      pressedQueue.splice(i, 1);
+      return true;
+    }
   }
+  return false;
+}
 
-  menuKey(code) { return this.pressed.has(code); }
-  get enter() { return this.pressed.has('Enter') || this.pressed.has('NumpadEnter') || this.pressed.has('Space'); }
-  get escape() { return this.pressed.has('Escape'); }
-  get mute() { return this.pressed.has('KeyM'); }
-  get pause() { return this.pressed.has('KeyP'); }
+export function clearPressed() {
+  pressedQueue.length = 0;
+}
 
-  // Called at the end of every frame so edges fire exactly once.
-  endFrame() {
-    this.pressed.clear();
-    this.mouse.clicked = false;
-    this.anyKey = false;
+// A per-fighter input buffer: presses land here with a frame stamp and are read
+// out in order while they are still fresh. This is what makes combos forgiving.
+export class InputBuffer {
+  constructor(keyMap) {
+    this.map = keyMap;
+    this.buffer = []; // { action, frame }
+  }
+  // Call once per game frame with the current frame number.
+  poll(frame) {
+    for (const [action, codes] of Object.entries(this.map)) {
+      for (let i = 0; i < pressedQueue.length; i++) {
+        if (codes.includes(pressedQueue[i].code)) {
+          this.buffer.push({ action, frame });
+          pressedQueue.splice(i, 1);
+          break;
+        }
+      }
+    }
+    while (this.buffer.length && frame - this.buffer[0].frame > INPUT_BUFFER_FRAMES) {
+      this.buffer.shift();
+    }
+  }
+  // Take the oldest buffered action of this kind, if any.
+  take(action) {
+    const i = this.buffer.findIndex((b) => b.action === action);
+    if (i === -1) return false;
+    this.buffer.splice(i, 1);
+    return true;
+  }
+  peek(action) {
+    return this.buffer.some((b) => b.action === action);
+  }
+  held(action) {
+    return (this.map[action] || []).some((c) => held.has(c));
+  }
+  clear() {
+    this.buffer.length = 0;
   }
 }

@@ -1,113 +1,151 @@
-// Ember Clash — the autopilot brain: whiff-punish, anti-air, spacing and
-// meter discipline. It thinks in short plans, re-decided a few times a
-// second, and it never spends meter on a guess.
+// Ember Clash — ai.js
+// One job: the CPU opponent's brain. It reads the fight like a player would —
+// it punishes whiffed attacks, anti-airs a jumper, and saves its meter for a
+// moment that matters — and it gets sharper every round, and sharper still
+// when it is behind (the difficulty curve).
 
-import { WORLD } from './config.js';
+import { FLOOR_Y } from './config.js';
 
-export class Brain {
-  constructor(skill) {
-    this.skill = skill ?? 0.72; // 0..1: reaction speed and mistake rate
-    this.thinkT = 0;
-    this.plan = 'approach';
-    this.planT = 0;
-    this.holdBlock = 0;
-    this.jumpInAt = 0;
+// Difficulty knobs per round (1-based) and per situation. Round 3's CPU reacts
+// almost twice as fast as round 1's, and a CPU that lost the last round presses
+// harder instead of giving up.
+export function difficultyFor(round, cpuLostLast, playerRounds, cpuRounds) {
+  const behind = cpuRounds < playerRounds ? 1 : 0;
+  return {
+    reaction: Math.max(6, 20 - round * 4 - (cpuLostLast ? 3 : 0) - behind * 2),
+    aggression: Math.min(0.95, 0.42 + round * 0.1 + (cpuLostLast ? 0.08 : 0) + behind * 0.06),
+    whiffPunish: Math.min(0.95, 0.35 + round * 0.16),
+    antiAir: Math.min(0.95, 0.4 + round * 0.14),
+    meterUse: Math.min(0.95, 0.3 + round * 0.15),
+    blockChance: Math.min(0.7, 0.25 + round * 0.08),
+    walkIn: 0.55 + round * 0.05,
+  };
+}
+
+export function makeAi() {
+  return {
+    thinkTimer: 0,
+    plan: 'approach', // approach | retreat | attack | block | jump | punish
+    planTimer: 0,
+    held: new Set(), // virtual held keys, as action names
+    queued: [], // virtual presses, as action names
+  };
+}
+
+function press(ai, action) {
+  ai.queued.push(action);
+}
+
+function hold(ai, action, on) {
+  if (on) ai.held.add(action);
+  else ai.held.delete(action);
+}
+
+// The brain runs on a reaction timer: it only re-decides every N frames, so
+// its reads feel human instead of frame-perfect.
+export function updateAi(ai, self, foe, diff, frame) {
+  ai.thinkTimer--;
+  ai.planTimer--;
+  const dist = Math.abs(foe.x - self.x);
+  const foeAttacking = foe.state === 'attack' && foe.move;
+  const foeStartup = foeAttacking ? foe.stateFrame < foe.move.startup : false;
+  const foeRecovering = foeAttacking && foe.stateFrame > foe.move.startup + foe.move.active;
+  const foeAirborne = !foe.grounded;
+  const foeWhiffed = foeAttacking && foeRecovering && !foe.hasHit;
+
+  if (ai.thinkTimer <= 0) {
+    ai.thinkTimer = diff.reaction + Math.floor(Math.random() * 6);
+    // --- read the opponent ---
+    if (foeAirborne && foe.y < FLOOR_Y - 60 && Math.random() < diff.antiAir) {
+      ai.plan = 'antiair';
+    } else if (foeWhiffed && dist < 190 && Math.random() < diff.whiffPunish) {
+      ai.plan = 'punish'; // whiff punish: walk in and take the free hit
+    } else if (foeAttacking && foeStartup && dist < 150 && Math.random() < diff.blockChance) {
+      ai.plan = 'block';
+    } else if (self.meter >= 50 && foe.state !== 'blockstun' && Math.random() < diff.meterUse && dist < 420) {
+      ai.plan = 'special';
+    } else if (dist > 170) {
+      ai.plan = Math.random() < diff.walkIn ? 'approach' : 'wait';
+    } else if (Math.random() < diff.aggression) {
+      ai.plan = 'attack';
+    } else {
+      ai.plan = Math.random() < 0.5 ? 'retreat' : 'wait';
+    }
+    ai.planTimer = 14 + Math.floor(Math.random() * 18);
   }
+  if (ai.planTimer <= 0 && ai.plan !== 'approach') ai.plan = 'approach';
 
-  // Returns an intent shaped exactly like the keyboard player's.
-  decide(me, foe, match, dt) {
-    this.thinkT -= dt;
-    this.planT -= dt;
-    this.holdBlock = Math.max(0, this.holdBlock - dt);
-    const dx = foe.x - me.x;
-    const adx = Math.abs(dx);
-    const dir = dx >= 0 ? 1 : -1;
-    const intent = { left: false, right: false, toward: false, away: false, block: false, jump: false, light: false, heavy: false, special: false };
-
-    if (me.state === 'ko' || me.state === 'win') return intent;
-
-    // Re-think on a schedule: faster when skilled, slower when green.
-    if (this.thinkT <= 0) {
-      this.thinkT = 0.12 + (1 - this.skill) * 0.14;
-      this.pickPlan(me, foe, adx, dir, match);
+  // --- act on the plan ---
+  hold(ai, 'left', false);
+  hold(ai, 'right', false);
+  hold(ai, 'block', false);
+  const toward = foe.x > self.x ? 'right' : 'left';
+  const away = foe.x > self.x ? 'left' : 'right';
+  switch (ai.plan) {
+    case 'approach':
+      hold(ai, toward, true);
+      if (dist < 200 && Math.random() < 0.3) press(ai, 'light');
+      break;
+    case 'retreat':
+      hold(ai, away, true);
+      break;
+    case 'wait':
+      break;
+    case 'block':
+      hold(ai, 'block', true);
+      break;
+    case 'attack': {
+      hold(ai, toward, true);
+      const roll = Math.random();
+      if (dist < 110) press(ai, roll < 0.55 ? 'light' : 'heavy');
+      else if (dist < 170) press(ai, 'heavy');
+      else press(ai, 'light');
+      // Sometimes chain into the launcher for a juggle.
+      if (Math.random() < 0.3) {
+        hold(ai, 'block', true);
+        press(ai, 'heavy');
+      }
+      ai.plan = 'approach';
+      break;
     }
-
-    // Whiff-punish: the foe just swung at air and is still recovering.
-    const foeWhiffed = foe.state === 'attack' && foe.attackT > 0.28 && adx < 260;
-    if (foeWhiffed && me.state !== 'attack') {
-      intent.toward = true;
-      if (adx < 130) intent.heavy = true;
-      return this.finish(intent, dir);
+    case 'punish': {
+      hold(ai, toward, true);
+      press(ai, dist < 130 ? 'heavy' : 'light');
+      ai.plan = 'approach';
+      break;
     }
-
-    // Anti-air: the foe is jumping in — meet them with a rising heavy.
-    const foeJumpingIn = foe.y > 50 && foe.vy < 200 && adx < 190;
-    if (foeJumpingIn && me.onGround && me.state !== 'attack') {
-      if (adx < 130) { intent.heavy = true; return this.finish(intent, dir); }
-      intent.away = true; // too close to stuff it: give ground, then punish the landing
-      return this.finish(intent, dir);
+    case 'antiair': {
+      hold(ai, 'block', true);
+      press(ai, 'heavy'); // launcher as the anti-air: pops them up for a juggle
+      ai.plan = 'approach';
+      break;
     }
-
-    // Defence: the foe is mid-swing in range — block, don't trade blindly.
-    const foeSwinging = foe.state === 'attack' && foe.attackT < 0.22 && adx < 150;
-    if (foeSwinging && Math.random() < 0.55 * this.skill + 0.2) {
-      intent.block = true;
-      return this.finish(intent, dir);
-    }
-
-    // Meter discipline: a special only when it is likely to land — the
-    // foe is recovering, walking in, or low on health — never at full
-    // screen into a block, never the instant the meter fills.
-    const specialReady = me.meter >= WORLD.specialCost && me.specialTimer <= 0;
-    const specialOpening = foe.state === 'hit' || foe.state === 'blockstun' ||
-      (foe.state === 'walk' && adx > 200 && adx < 560) ||
-      (foe.hp <= 22 && adx < 520 && foe.state !== 'block');
-    if (specialReady && specialOpening && me.onGround && Math.random() < 0.8) {
-      intent.special = true;
-      return this.finish(intent, dir);
-    }
-
-    // Jump-in: occasionally leap at a mid-range foe with an air kick.
-    if (this.plan === 'jumpin' && me.onGround && me.state !== 'attack') {
-      intent.jump = true;
-      this.plan = 'approach';
-      this.jumpInAt = match.time;
-    }
-    if (!me.onGround && match.time - this.jumpInAt < 0.55 && adx < 150) intent.light = true;
-
-    // Spacing: close the gap, or hold the sweet spot for the heavy.
-    const sweet = me.which === 'pip' ? 100 : 120;
-    if (this.plan === 'retreat') {
-      intent.away = true;
-    } else if (adx > sweet + 30) {
-      intent.toward = true;
-    } else if (adx < sweet - 45) {
-      intent.away = true;
-    } else if (me.onGround && me.state !== 'attack') {
-      // In range: poke. Lights to check, heavies when the foe is open.
-      const r = Math.random();
-      if (foe.state === 'hit' || foe.state === 'blockstun') intent.heavy = true;
-      else if (r < 0.3) intent.light = true;
-      else if (r < 0.42) intent.heavy = true;
-      else if (r < 0.5) intent.block = true; // bait: show a guard, then punish
-    }
-    return this.finish(intent, dir);
+    case 'special':
+      press(ai, 'special');
+      ai.plan = 'approach';
+      break;
+    case 'jump':
+      press(ai, 'up');
+      ai.plan = 'approach';
+      break;
+    default:
+      break;
   }
+  return ai;
+}
 
-  pickPlan(me, foe, adx, dir, match) {
-    if (this.planT > 0) return;
-    this.planT = 0.5 + Math.random() * 0.7;
-    const r = Math.random();
-    if (foe.hp < me.hp && adx > 420 && r < 0.4) this.plan = 'jumpin';
-    else if (me.hp < 30 && r < 0.35) this.plan = 'retreat';
-    else if (adx < 90 && r < 0.3) this.plan = 'retreat';
-    else this.plan = 'approach';
-  }
-
-  // Fill the derived fields (left/right/toward/away) from the chosen side.
-  finish(intent, dir) {
-    if (intent.toward) { if (dir > 0) intent.right = true; else intent.left = true; }
-    if (intent.away) { if (dir > 0) intent.left = true; else intent.right = true; }
-    return intent;
-  }
+// The AI drives the same InputBuffer interface as a human, so its inputs go
+// through the same buffering and cancel rules.
+export function aiBufferAdapter(ai) {
+  return {
+    take(action) {
+      const i = ai.queued.indexOf(action);
+      if (i === -1) return false;
+      ai.queued.splice(i, 1);
+      return true;
+    },
+    held(action) {
+      return ai.held.has(action);
+    },
+  };
 }
