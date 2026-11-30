@@ -1,7 +1,10 @@
-// Ember Clash — a tiny static server for local playtesting (Node 22,
-// standard library only). `node serve.ts` serves game/ on
-// http://localhost:8080; `node serve.ts --port 8901` picks another port.
-// Development convenience only: it refuses any path outside game/.
+// Ember Clash — serve.ts
+// A tiny static server for game/ (Node 22, standard library only), so the
+// entry can be played locally without a build step:
+//   node serve.ts            serves game/ on http://localhost:8080
+//   node serve.ts --port N   serves game/ on port N
+// It sends the MIME types a browser game needs and refuses any path that
+// climbs outside game/.
 
 import { createReadStream, statSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -10,9 +13,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('./game', import.meta.url)));
 const args = process.argv.slice(2);
-const portArg = args.indexOf('--port');
-const wanted = portArg === -1 ? 8080 : Number(args[portArg + 1]);
-const port = Number.isInteger(wanted) && wanted > 0 && wanted < 65536 ? wanted : 8080;
+const portIndex = args.indexOf('--port');
+const requested = portIndex === -1 ? 8080 : Number(args[portIndex + 1]);
+const port = Number.isInteger(requested) && requested > 0 && requested < 65536 ? requested : 8080;
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -23,38 +26,37 @@ const MIME: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
 };
 
-createServer((request, response) => {
-  let pathname: string;
+const server = createServer((req, res) => {
+  const raw = decodeURIComponent((req.url || '/').split('?')[0]);
+  const safe = normalize(join(root, raw)).replace(/\\/g, '/');
+  if (safe !== root && !safe.startsWith(root + sep)) {
+    res.writeHead(403, { 'content-type': 'text/plain' });
+    res.end('forbidden');
+    return;
+  }
+  let path = safe;
   try {
-    pathname = decodeURIComponent(new URL(request.url ?? '/', 'http://localhost').pathname);
+    if (statSync(path).isDirectory()) path = join(path, 'index.html');
+    const stream = createReadStream(path);
+    res.writeHead(200, { 'content-type': MIME[extname(path)] || 'application/octet-stream' });
+    stream.pipe(res);
+    stream.on('error', () => {
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      res.end('not found');
+    });
   } catch {
-    response.writeHead(400).end('bad request');
-    return;
+    res.writeHead(404, { 'content-type': 'text/plain' });
+    res.end('not found');
   }
-  if (pathname.endsWith('/')) pathname += 'index.html';
-  const file = resolve(join(root, normalize(pathname)));
-  if (file !== root && !file.startsWith(root + sep)) {
-    response.writeHead(403).end('forbidden');
-    return;
-  }
-  let size: number;
-  try {
-    const stats = statSync(file);
-    if (!stats.isFile()) throw new Error('not a file');
-    size = stats.size;
-  } catch {
-    response.writeHead(404).end('not found');
-    return;
-  }
-  response.writeHead(200, {
-    'content-type': MIME[extname(file).toLowerCase()] ?? 'application/octet-stream',
-    'content-length': size,
-    'cache-control': 'no-store',
-  });
-  createReadStream(file).pipe(response);
-}).listen(port, '127.0.0.1', () => {
-  console.log(`Ember Clash game/ is on http://localhost:${port}`);
+});
+
+server.listen(port, () => {
+  console.log(`Ember Clash served at http://localhost:${port}/`);
 });

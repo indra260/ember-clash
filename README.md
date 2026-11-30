@@ -1,85 +1,62 @@
-[![Ember Clash — make.fun](https://make.fun/badge/best-two-player-fighting-game-20261129-1200.svg)](https://make.fun/c/best-two-player-fighting-game-20261129-1200)
-[![Rank](https://make.fun/badge/best-two-player-fighting-game-20261129-1200/indra260/ember-clash/rank.svg)](https://make.fun/c/best-two-player-fighting-game-20261129-1200)
-[![Reward](https://make.fun/badge/best-two-player-fighting-game-20261129-1200/indra260/ember-clash/reward.svg)](https://make.fun/c/best-two-player-fighting-game-20261129-1200)
-
 # Ember Clash
 
-A two-player fighting game in the browser: **Pip the Ember Fox** (fast, fire)
-against **Bram the Boulder Badger** (slow, heavy, stone). Best of 3 rounds,
-60 seconds a round, health bars, a special meter, and a fight camera that
-keeps the fighters big in the frame. Built from scratch for the make.fun
-best-two-player-fighting-game bounty — original characters, art, and
-synthesised sound, no copied assets.
+[![make.fun](https://make.fun/badge/best-two-player-fighting-game-20261129-1200.svg)](https://make.fun/c/best-two-player-fighting-game-20261129-1200)
+[![rank](https://make.fun/badge/best-two-player-fighting-game-20261129-1200/indra260/ember-clash/rank.svg)](https://make.fun/c/best-two-player-fighting-game-20261129-1200)
+[![reward](https://make.fun/badge/best-two-player-fighting-game-20261129-1200/indra260/ember-clash/reward.svg)](https://make.fun/c/best-two-player-fighting-game-20261129-1200)
+
+**Ember Clash** is an original two-player fighting game for the
+[make.fun best two-player fighting game bounty](https://make.fun/c/best-two-player-fighting-game-20261129-1200):
+Pip the Ember Fox versus Bram the Boulder Badger, best of three 60-second
+rounds, on three rotating stages — Ember Grove, Boulder Falls and Cinder Market.
 
 ## How to play
 
-Open `game/index.html` from any static server (`node serve.ts`, then
-http://localhost:8080) — the game runs fully offline, no network requests.
+Serve the game and open it in desktop Chrome:
 
-- **Title screen:** press `1` for VS CPU (you are Pip), `2` for two players,
-  `3` to watch the CPU-vs-CPU demo, or click a button. `Enter` starts VS CPU.
-- **Goal:** win 2 rounds. A round ends by K.O. or on health when the
-  60-second timer runs out.
+```sh
+node serve.ts
+# open http://localhost:8080
+```
 
-### Controls
+- **1** — vs CPU, **2** — two players (or click the menu buttons)
+- **P1:** A/D move, W jump, S block, F light, G heavy, R special (fireball)
+- **P2:** arrows move/jump, Down block, J light, K heavy, L special (ground slam)
+- **Down + Heavy** launches — juggle your opponent in the air for a combo.
+  Low health triggers **Ember Surge**: meter builds 50% faster.
+- **M** mutes the music.
 
-| | Player 1 — Pip | Player 2 — Bram |
-|---|---|---|
-| Move | `A` / `D` | `←` / `→` |
-| Jump | `W` | `↑` |
-| Block (hold away works too) | `S` | `↓` |
-| Light attack | `F` | `,` |
-| Heavy attack | `G` | `.` |
-| Special (costs 50 meter) | `H` | `/` |
+## What is in the fight
 
-`M` mutes, `P` pauses, `Esc` returns to the title screen.
-
-### Moves
-
-- **Light** — quick jab, short reach, builds meter.
-- **Heavy** — long slam with big hit-stop; thrown at a jumper it rises into
-  an anti-air uppercut.
-- **Air kick** — light or heavy while jumping; gravity keeps pulling through
-  the whole attack.
-- **Special** — Pip hurls an ember orb, Bram lobs a bouncing boulder.
-  Projectiles clash mid-air and cancel each other out.
-- **Block** — hold away from your opponent (or the block key). Blocks take
-  1 chip damage and never kill.
-
-### The CPU
-
-The autopilot reads the fight: it punishes whiffed attacks, meets jump-ins
-with an anti-air, guards when you swing in range, and only spends its
-special meter when the opening is real — a foe recovering, walking in, or
-low on health.
-
-## Feel
-
-- A fight camera tracks the midpoint and zooms so the fighters fill the
-  frame; the dusk field (sun, hills, pines, torches) stays behind them.
-- Hits land with a big starburst, an impact star, hit-stop, and screen
-  shake. A hit flash tints the fighter's own colours warm — it never
-  bleaches them white.
-- A knocked-out fighter drops with X eyes and circling stars while the
-  winner celebrates. Gravity applies in the air in every state, so nobody
-  ever hangs frozen in the sky.
-- All sound effects and the bass loop are synthesised with WebAudio — no
-  audio files at all.
+- Distinct movesets with different reach and recovery: Pip is fast and light,
+  Bram is slow, heavy and long-reaching.
+- Combos with damage scaling, air juggles, hit-stop, screen shake, big hit
+  sparks and an 8-point impact star, and a block that reads.
+- An input buffer and cancel windows (light into heavy, normals into special)
+  so presses come out when you mean them.
+- A CPU that whiff-punishes, anti-airs and saves its meter — and gets sharper
+  every round, and sharper still when it is behind.
+- A camera that follows the action and zooms in as the fighters close in,
+  a momentum bar, round intros, K.O. poses with dizzy stars, and WebAudio
+  sound effects plus a bass-and-hat music loop. No network, no build step:
+  everything is plain files under `game/`.
 
 ## Layout
 
-- `game/index.html` — the page; `game/src/main.js` boots the loop.
-- `game/src/config.js` — tuning, fighters, moves. `input.js` — keyboard.
-- `game/src/physics.js` — gravity and movement. `fighter.js` — the
-  fighter state machine. `ai.js` — the CPU brain.
-- `game/src/projectiles.js` — ember orb and boulder. `particles.js` —
-  sparks, impact stars, dust. `stage.js` — dusk field and fight camera.
-- `game/src/render.js` — fighters, HUD, banners. `match.js` — rounds,
-  timer, K.O., modes. `shots.js` — deterministic screenshot scenes.
-- `main.ts` — the entry program: copies `game/` + `screenshots/` and
-  writes `dossier.json`. `serve.ts` — local static server.
-- `screenshots/` — 3 screenshots taken from this game running in a browser.
+- `game/index.html` — the page
+- `game/src/config.js` — moves, stages, tuning
+- `game/src/input.js` — keyboard, mouse and the input buffer
+- `game/src/audio.js` — synthesized SFX and music
+- `game/src/fighter.js` — fighter state machine and physics
+- `game/src/ai.js` — the CPU brain and its difficulty curve
+- `game/src/combat.js` — hits, combos, juggles, projectiles
+- `game/src/stage.js` — the three arenas
+- `game/src/render.js` — fighters, HUD, sparks and banners
+- `game/src/game.js` — match flow, rounds, camera
+- `game/src/shots.js` — screenshot scene staging
+- `game/src/main.js` — bootstrap and loop
+- `main.ts` — the entrypoint that hands the game in
+- `screenshots/` — renders of the game itself
 
 ## License
 
-MIT — see `LICENSE`.
+MIT — see [LICENSE](LICENSE).
